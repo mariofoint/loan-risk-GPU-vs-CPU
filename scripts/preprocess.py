@@ -1,46 +1,37 @@
+"""Clean the raw LendingClub CSV and write train/test splits to data/processed/."""
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
-import os
 
-# === 1. Load Data ===
-RAW_PATH = "../data/raw/accepted_2007_to_2018Q4.csv"
-df = pd.read_csv(RAW_PATH, low_memory=False)
+from common import PROCESSED_DIR, RAW_CSV
 
-# === 2. Filter Relevant Loan Statuses ===
-df['loan_status'] = df['loan_status'].map({
-    'Fully Paid': 0,
-    'Charged Off': 1
-})
-df = df[df['loan_status'].isin([0, 1])]
+NUMERIC = ["loan_amnt", "int_rate", "annual_inc", "dti"]
+CATEGORICAL = ["term", "purpose"]
+TARGET = "loan_status"
 
-# === 3. Select Features and Target ===
-features = ['loan_amnt', 'term', 'int_rate', 'annual_inc', 'purpose', 'dti']
-target = 'loan_status'
+df = pd.read_csv(RAW_CSV, usecols=NUMERIC + CATEGORICAL + [TARGET])
 
-df = df[features + [target]].dropna()
+# Keep only loans with a known outcome
+df[TARGET] = df[TARGET].map({"Fully Paid": 0, "Charged Off": 1})
+df = df.dropna()
 
-# === 4. One-hot Encode Categorical Features ===
-df = pd.get_dummies(df, columns=['term', 'purpose'], drop_first=True)
-
-# === 5. Normalize Numeric Features ===
-scaler = StandardScaler()
-numeric_cols = ['loan_amnt', 'int_rate', 'annual_inc', 'dti']
-df[numeric_cols] = scaler.fit_transform(df[numeric_cols])
-
-# === 6. Split X and y ===
-X = df.drop(target, axis=1)
-y = df[target]
+df = pd.get_dummies(df, columns=CATEGORICAL, drop_first=True)
+X = df.drop(columns=TARGET)
+y = df[TARGET].astype(int)
 
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, stratify=y, random_state=42
 )
 
-# === 7. Save to CSV or Pickle (optional) ===
-os.makedirs("../data/processed", exist_ok=True)
-X_train.to_csv("../data/processed/X_train.csv", index=False)
-X_test.to_csv("../data/processed/X_test.csv", index=False)
-y_train.to_csv("../data/processed/y_train.csv", index=False)
-y_test.to_csv("../data/processed/y_test.csv", index=False)
+# Fit the scaler on the training split only, so no test data leaks into training
+scaler = StandardScaler().fit(X_train[NUMERIC])
+X_train = X_train.assign(**dict(zip(NUMERIC, scaler.transform(X_train[NUMERIC]).T)))
+X_test = X_test.assign(**dict(zip(NUMERIC, scaler.transform(X_test[NUMERIC]).T)))
 
-print("✅ Preprocessing complete. Data saved in /data/processed/")
+PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+X_train.to_csv(PROCESSED_DIR / "X_train.csv", index=False)
+X_test.to_csv(PROCESSED_DIR / "X_test.csv", index=False)
+y_train.to_csv(PROCESSED_DIR / "y_train.csv", index=False)
+y_test.to_csv(PROCESSED_DIR / "y_test.csv", index=False)
+
+print(f"Saved {len(X_train):,} training and {len(X_test):,} test rows to {PROCESSED_DIR}")

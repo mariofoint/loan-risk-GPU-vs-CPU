@@ -25,6 +25,7 @@ models/
 *.log
 *.csv
 *.png
+!batch_scaling_plot.png
 
 # === Python cache ===
 __pycache__/

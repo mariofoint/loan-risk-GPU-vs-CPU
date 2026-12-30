@@ -1,20 +1,12 @@
-from onnxsim import simplify
+"""Simplify the ONNX graph (constant folding, shape inference)."""
 import onnx
-from pathlib import Path
+from onnxsim import simplify
 
-base_path = Path(__file__).resolve().parent.parent
-onnx_path = base_path / "models" / "loan_model.onnx"
-output_path = base_path / "models" / "loan_model_optimized.onnx"
+from common import ONNX_MODEL, ONNX_MODEL_OPTIMIZED
 
-# Load the original model
-model = onnx.load(str(onnx_path))
+model, ok = simplify(onnx.load(str(ONNX_MODEL)))
+if not ok:
+    raise SystemExit("ONNX simplification failed")
 
-# Simplify it (constant folding, shape inference, etc.)
-model_simplified, check = simplify(model)
-
-assert check, "ONNX simplification failed!"
-
-# Save the simplified model
-onnx.save(model_simplified, output_path)
-
-print(f"✅ Optimized ONNX model saved to: {output_path}")
+onnx.save(model, str(ONNX_MODEL_OPTIMIZED))
+print(f"Simplified model saved to {ONNX_MODEL_OPTIMIZED}")

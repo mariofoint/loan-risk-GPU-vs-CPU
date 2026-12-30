@@ -1,186 +1,100 @@
-# ONNX + GPU Inference Optimization: Loan Default Risk Prediction
+# Loan Default Inference: CPU vs CUDA vs TensorRT
 
-**Author**: Mario Lucido
-**Goal**: This project benchmarks the GPU acceleration of a PyTorch-trained loan default classifier using ONNX Runtime and TensorRT. It evaluates how inference performance scales with batch size and engine type (CPU, CUDA, TensorRT) and look at key concerns in deploying real-world ML systems.
+Is a GPU actually faster for serving a small tabular model? This project trains a loan default classifier in PyTorch, exports it to ONNX, and measures inference latency on three ONNX Runtime backends from batch size 1 to 10,000.
 
----
+**Result: the CPU had the lowest latency at every batch size tested.** The CUDA gap narrowed from about 93x at batch size 1 to about 1.6x at 10,000. For a model this small, transfer and launch overhead outweigh the parallel speedup.
 
-##  Dataset: Real-World Financial Classification
+![Latency per sample vs batch size](batch_scaling_plot.png)
 
-This project uses the [LendingClub Accepted Loans dataset (2007–2018)](https://www.kaggle.com/datasets/wordsforthewise/lending-club), which contains millions of anonymized loan applications.
+## Results
 
-- **Target**: Binary classification —  
-  `0 = Fully Paid`, `1 = Charged Off`
-- **Features** include:
-  - `loan_amnt`, `term`, `int_rate`
-  - `annual_inc`, `dti` (debt-to-income ratio)
-  - `purpose` (categorical loan reason)
-- Post-cleaning: ~2.6 million records
+Mean latency per sample, in milliseconds (lower is better):
 
-### Why this dataset?
-Tabular data with high cardinality, mixed data types, and business-relevant features make this a strong proxy for production ML pipelines in financial services. It's ideal for analyzing inference behavior under various batch sizes.
+| Batch size | CPU | CUDA | TensorRT |
+|---:|---:|---:|---:|
+| 1 | **0.273** | 25.335 | 3435.350 |
+| 10 | **0.0148** | 0.625 | 63.988 |
+| 100 | **0.0221** | 0.0413 | 6.257 |
+| 1,000 | **0.0011** | 0.0129 | 0.635 |
+| 5,000 | **0.0005** | 0.0020 | 0.161 |
+| 10,000 | **0.0005** | 0.0008 | 0.092 |
 
----
+### What the numbers show
 
-## Pipeline Overview
+- **The model is too small to need a GPU.** It has three linear layers (128, 64 and 1 units), so there is little arithmetic to spread across GPU cores.
+- **Batching helps the GPU most.** Fixed costs such as data transfer and kernel launch are shared across more samples as the batch grows.
+- **The TensorRT figures are mostly startup cost.** Each value averages three runs with no warm-up, so the first run's engine build is included. They describe cold-start latency, not steady-state speed.
 
-1. **Preprocessing**: Missing value handling, categorical encoding, normalization  
-2. **Modeling**:  
-   - Trained a small feedforward network in **PyTorch**  
-   - Exported to **ONNX** format  
-3. **Inference Benchmarks**:
-   - **ONNX Runtime CPU**  
-   - **ONNX Runtime CUDA**  
-   - **TensorRT (via ORT Execution Provider)**  
-4. **Batching**: Tested performance from batch size 1 → 10,000  
-5. **Visualization**: Log-log plot of latency vs. batch size  
+### Limits of this benchmark
 
----
+- Three runs per batch size is a small sample, so small differences may be noise.
+- The table covers cold-start behavior. Run `plot_batch_scaling.py --warmup 10` to measure steady-state latency instead.
+- A larger model would shift the balance toward the GPU.
 
-## Latency Summary (milliseconds/sample)
+## Pipeline
 
-| Batch Size | CPU    | GPU     | TensorRT |
-|------------|--------|---------|----------|
-| 1          | 0.273  | 25.335  | 3435.350 |
-| 10         | 0.0148 | 0.625   | 63.988   |
-| 100        | 0.0221 | 0.0413  | 6.257    |
-| 1,000      | 0.0011 | 0.0129  | 0.635    |
-| 5,000      | 0.0005 | 0.0020  | 0.161    |
-| 10,000     | 0.0005 | 0.0008  | 0.092    |
+```
+LendingClub CSV -> preprocess -> train (PyTorch) -> export (ONNX) -> simplify -> benchmark
+```
 
-- **CPU** has higher latency at small batch sizes but scales well  
-- **GPU (CUDA)** shows speedup after batch size ≥ 100  
-- **TensorRT** dominates at large batch sizes but has high warm-up time  
+| Script | Purpose |
+|---|---|
+| `data_checker.py` | Print the class balance of the raw data |
+| `preprocess.py` | Clean, one-hot encode, split 80/20 and scale |
+| `train.py` | Train the classifier (full batch, 100 epochs, Adam) |
+| `evaluate.py` | Report accuracy, precision, recall and ROC AUC |
+| `export_to_onnx.py` | Export to ONNX with a dynamic batch size |
+| `simplify_onnx.py` | Simplify the ONNX graph |
+| `benchmark.py` | Measure sustained latency at one batch size |
+| `plot_batch_scaling.py` | Measure and plot latency across batch sizes |
+| `common.py` | Shared paths and model definition |
 
-## Explaining the Latency Trends
+## Dataset
 
-At small batch sizes, **CPU inference is faster**. This is because:
+[LendingClub accepted loans, 2007-2018](https://www.kaggle.com/datasets/wordsforthewise/lending-club) from Kaggle.
 
-- CPUs are optimized for low-latency, sequential tasks and have minimal startup overhead.
-- GPUs introduce extra time for:
-  - Data transfer between CPU and GPU memory
-  - Kernel launch overhead
-  - Engine warm-up (especially in TensorRT)
+- **Target:** `Fully Paid` (0) or `Charged Off` (1). Loans without a final outcome are dropped.
+- **Features:** loan amount, term, interest rate, annual income, debt-to-income ratio and loan purpose.
 
-As a result, for simple models and tiny batches, GPU inference is actually slower than CPU.
+The classes are imbalanced, so `evaluate.py` prints the majority-class baseline next to the accuracy.
 
-However, as batch size increases, **GPU and TensorRT performance rapidly improves**:
+## Run it
 
--  Overheads become negligible compared to total work
--  GPUs excel at parallel processing, handling thousands of inputs efficiently
--  TensorRT shines once warmed up, delivering ultra-low per-sample latency at scale
-
-This behavior is typical of real-world ML deployment: **CPUs are better for small, fast predictions; GPUs dominate when throughput and scale matter.**
-
----
-
-## Log-Log Scaling Curve
-
-![Batch Scaling Plot](batch_scaling_plot.png)
-
-
----
-## Why This Matters for Systems Engineering
-
-This project simulates core deployment tradeoffs:
-
-- *Latency vs Throughput*: CPU is efficient for micro-batching; GPU excels in bulk  
-- *Inference Engine Selection*: TensorRT is ideal for large, static batch loads  
-- *Memory + Kernel Launch Overhead*: TensorRT has cold-start cost, amortized over batch size  
-- *Scalability*: GPU utilization improves with increased parallelism  
-
----
-
-## Future Extensions
-
-To deepen system-level benchmarking:
-
-- **Heavier Models**:
-  - Vision: ResNet, EfficientNet
-  - NLP: BERT, DistilBERT, ViT
-  - Time Series: LSTM, GRU, TCN
-
-- **Optimization Experiments**:
-  - Quantization to INT8 (ONNX + TensorRT)
-  - Mixed-precision FP16 vs FP32 comparisons
-  - Engine caching and cold-start timing
-  - Real-time GPU profiling with `nvidia-smi` + `nvprof`
-
----
-
-## Tech Stack
-
-- **PyTorch** — model training  
-- **ONNX** — model export and format conversion  
-- **ONNX Runtime** — inference on CPU and CUDA  
-- **TensorRT** — high-performance inference backend  
-- **Matplotlib** — benchmark visualization  
-- **NumPy + Pandas** — data preprocessing  
-
----
-
-## Takeaways
-
-This project demonstrates how inference pipelines behave at scale, showcasing a full stack of:
-
-- Model export and conversion  
-- ONNX GPU optimization  
-- Batching-aware system performance  
-- Visualization of real latency trends  
-
----
-##  How to Run This Project
-
-### Prerequisites
-
-- Python 3.9+ (recommended)
-- [PyTorch](https://pytorch.org/get-started/locally/)
-- [ONNX Runtime](https://onnxruntime.ai/)
-- (Optional) [TensorRT](https://developer.nvidia.com/tensorrt) for GPU optimization
-- NVIDIA GPU with CUDA support (for GPU/TensorRT benchmarks)
-
----
-
-### Setup Instructions
+Requires Python 3.10 or newer. The CUDA and TensorRT benchmarks also need an NVIDIA GPU with [CUDA](https://developer.nvidia.com/cuda-downloads) and [TensorRT](https://developer.nvidia.com/tensorrt) installed. Without them, the scripts skip those backends.
 
 ```bash
-# 1. Clone the repo and enter it
-git clone https://github.com/your-username/loan-risk-gpu-vs-cpu.git
-cd loan-risk-gpu-vs-cpu
+git clone https://github.com/mariofoint/loan-risk-GPU-vs-CPU.git
+cd loan-risk-GPU-vs-CPU
 
-# 2. Create and activate a virtual environment
 python -m venv venv
-source venv/bin/activate         # Mac/Linux
-# .\venv\Scripts\activate        # Windows
-
-# 3. Install dependencies
+source venv/bin/activate      # Windows: .\venv\Scripts\activate
 pip install -r requirements.txt
+```
 
-# 1. Preprocess the dataset (from Kaggle CSV)
-py scripts/preprocess.py
+Download the dataset and save it as `data/raw/accepted_2007_to_2018Q4.csv`, then run:
 
-# 2. Train the PyTorch model
-py scripts/train.py
+```bash
+python scripts/preprocess.py
+python scripts/train.py
+python scripts/evaluate.py
+python scripts/export_to_onnx.py
+python scripts/simplify_onnx.py
+python scripts/benchmark.py
+python scripts/plot_batch_scaling.py
+```
 
-# 3. Export the model to ONNX format
-py scripts/export_to_onnx.py
+Data and models are written to `data/` and `models/`, which Git ignores.
 
-# 4. Simplify the ONNX graph (optional but recommended)
-py scripts/simplify_onnx.py
+## Next steps
 
-# 5. Run benchmark (CPU, GPU, TensorRT)
-py scripts/benchmark.py
+- Report steady-state and cold-start latency separately
+- Repeat the benchmark with a larger model to find where the GPU overtakes the CPU
+- Compare FP32, FP16 and INT8 precision
 
-# 6. Plot performance scaling vs batch size
-py scripts/plot_batch_scaling.py
+## Built with
 
+PyTorch, ONNX, ONNX Runtime, CUDA, TensorRT, pandas, scikit-learn, Matplotlib
 
-Notes
-Place the raw LendingClub CSV in data/raw/
+## Author
 
-Models, plots, and logs are ignored in .gitignore and stored in /models/
-
-Your ONNX model supports dynamic batch sizes out of the box
-
-You can modify scripts to test larger models (e.g., ResNet, BERT)
-
+Mario Lucido · [Portfolio](https://mariofoint.github.io/)

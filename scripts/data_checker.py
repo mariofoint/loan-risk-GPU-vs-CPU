@@ -1,23 +1,14 @@
+"""Print the class balance of the raw LendingClub dataset."""
 import pandas as pd
 
-# Load the raw dataset
-csv_path = "./data/raw/accepted_2007_to_2018Q4.csv"
+from common import RAW_CSV
 
-try:
-    df = pd.read_csv(csv_path)
-    print("CSV loaded.")
-except FileNotFoundError:
-    print(f"File not found at {csv_path}")
-    exit()
+if not RAW_CSV.exists():
+    raise SystemExit(f"File not found: {RAW_CSV}\nSee the README for the download link.")
 
-# Map loan status to binary and filter
-df['loan_status'] = df['loan_status'].map({
-    'Fully Paid': 0,
-    'Charged Off': 1
-})
-df = df[df['loan_status'].isin([0, 1])]
+status = pd.read_csv(RAW_CSV, usecols=["loan_status"])["loan_status"]
+status = status[status.isin(["Fully Paid", "Charged Off"])]
 
-# Show distribution
-print("Loan Status Distribution:")
-print(df['loan_status'].value_counts())
-print(df['loan_status'].value_counts(normalize=True) * 100)
+print(f"Completed loans: {len(status):,}")
+print(status.value_counts())
+print((status.value_counts(normalize=True) * 100).round(2))
